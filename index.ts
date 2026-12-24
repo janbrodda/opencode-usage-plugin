@@ -277,7 +277,7 @@ export default Plugin.define({
     await ctx.command.transform((editor) => {
       editor.add({
         name: "claude-usage",
-        description: "Show your official Claude plan limits (session and week) with a projection",
+        description: "Your official Claude plan limits: session and week",
         execute: async ({ sessionID, delivery }) => {
           const current = (await ctx.session.get({ sessionID }))?.model
           // A session that never had an explicit model falls back to the configured default.

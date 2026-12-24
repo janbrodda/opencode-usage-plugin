@@ -94,7 +94,7 @@ const duration = (ms: number) => {
 // Thick bar for the current usage, thin bar for the projection, like the popup.
 const bar = (percent: number, thick = true) => {
   const n = Math.max(0, Math.min(20, Math.round(percent / 5)))
-  return (thick ? "█" : "━").repeat(n) + (thick ? "░" : "─").repeat(20 - n)
+  return (thick ? "█" : "▄").repeat(n) + (thick ? "░" : "▁").repeat(20 - n)
 }
 
 const count = (x: number) => (x >= 1e6 ? (x / 1e6).toFixed(1) + "M" : x >= 1e3 ? (x / 1e3).toFixed(1) + "k" : String(x))

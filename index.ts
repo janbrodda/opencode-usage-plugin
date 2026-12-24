@@ -4,9 +4,11 @@
 // switches back. No request reaches a real model, so it costs no plan quota.
 import { Model, Plugin, Provider } from "@opencode/plugin"
 import { execFile } from "node:child_process"
+import { existsSync } from "node:fs"
 import { createServer } from "node:http"
 import { homedir } from "node:os"
-import { join } from "node:path"
+import { dirname, join } from "node:path"
+import { fileURLToPath } from "node:url"
 
 const PROVIDER = "claude-usage"
 const MODEL = "text"
@@ -137,14 +139,25 @@ const report = async () => {
   }
 }
 
+// OpenCode also asks the session's model for a title. Only the system prompt identifies that request:
+// the rest of the body holds the conversation, which may quote the same words.
+const isTitleRequest = (body: string) => {
+  try {
+    const first = JSON.parse(body).messages?.[0]
+    const text = Array.isArray(first?.content) ? first.content.map((part: any) => part.text).join("") : first?.content
+    return first?.role === "system" && String(text).startsWith("You name conversations")
+  } catch {
+    return false
+  }
+}
+
 // Minimal OpenAI-compatible endpoint: every request is answered with the current usage text.
 const startOutputModel = async () => {
   const server = createServer((request, response) => {
     let body = ""
     request.on("data", (chunk) => (body += chunk))
     request.on("end", async () => {
-      // OpenCode asks the session's model for a title too; answer that without fetching the usage.
-      const content = /You name conversations so the user can find them/i.test(body) ? "Claude usage" : await report()
+      const content = isTitleRequest(body) ? "Claude usage" : await report()
       const base = { id: "claude-usage", created: Math.floor(Date.now() / 1000), model: MODEL }
       const usage = { prompt_tokens: 0, completion_tokens: 0, total_tokens: 0 }
       if (!/"stream"\s*:\s*true/.test(body)) {
@@ -171,6 +184,10 @@ const startOutputModel = async () => {
 export default Plugin.define({
   id: "claude-usage",
   async setup(ctx) {
+    // Opt-in per machine: where the GUI half works, a second command of the same name would only get in the way.
+    const folder = dirname(fileURLToPath(import.meta.url))
+    if (!existsSync(join(folder, ".enable-text-command"))) return
+
     const server = await startOutputModel()
     const port = (server.address() as { port: number }).port
     const providerID = Provider.ID.make(PROVIDER)

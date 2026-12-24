@@ -10,7 +10,7 @@
   },
   "exports": {
     ".": "./index.ts",
-    "./gui-experimental": "./gui-experimental.cjs"
+    "./gui-experimental": "./plugin.toml"
   },
   "dependencies": {
     "@opencode/plugin": "latest"

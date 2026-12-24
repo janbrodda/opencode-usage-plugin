@@ -236,7 +236,7 @@ module.exports = plugin.defineWindow((ctx) => {
   ctx.AddCommand({
     id: "claude-usage",
     title: "Show Claude usage",
-    description: "Your official Claude plan limits: session and week",
+    description: "Show your official Claude plan limits: session and week, with projection",
     keywords: "claude usage quota limit subscription plan",
     slash: { name: "claude-usage" },
     run: () => show(),

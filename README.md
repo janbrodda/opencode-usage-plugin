@@ -9,8 +9,6 @@ The plugin has two parts:
 | GUI | `plugin.toml`, `init.js` | popup in the OpenCode desktop app |
 | Server | `index.ts` | text output for UIs that cannot load the GUI part, such as the web UI (off by default) |
 
-`gui-experimental.cjs` is the older Electron popup. Current OpenCode no longer loads it.
-
 Each limit has a thick bar for the current usage and a thinner bar below it with a linear projection of where you will land at the next reset (red when it exceeds 100%). Illustrative text sketch (the real popup uses graphical bars and different numbers):
 
 ```

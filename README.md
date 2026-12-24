@@ -27,7 +27,7 @@ Tokens: 37.3k in/out
 
 ## Text output for the web UI (server half)
 
-The web UI cannot load third-party GUI plugins. `index.ts` therefore also registers `/claude-usage` on the server: it switches the session to a local "output model" that only returns the usage text, then switches back. No request reaches a real model. Token numbers are not included.
+The web UI cannot load third-party GUI plugins. `index.ts` therefore also registers `/claude-usage` on the server: it switches the session to a local "output model" that only returns the usage text, then switches back. No request reaches a real model. The output matches the popup; token numbers cover only the machine the server runs on.
 
 To install it on a server, put this folder in `~/.config/opencode/plugins/claude-usage` and create an empty file `.enable-text-command` in it. Without that file the server half does nothing, so the desktop app only shows the popup command. The `claude` CLI must be signed in on that machine (`OPENCODE_CLAUDE_PATH` overrides its location). Times are shown in the system time zone, or `Europe/Berlin` if that is UTC; set `CLAUDE_USAGE_TZ` to override.
 

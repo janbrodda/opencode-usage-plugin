@@ -5,6 +5,7 @@
 import { Model, Plugin, Provider } from "@opencode/plugin"
 import { execFile } from "node:child_process"
 import { existsSync } from "node:fs"
+import { readdir, readFile, stat } from "node:fs/promises"
 import { createServer } from "node:http"
 import { homedir } from "node:os"
 import { dirname, join } from "node:path"
@@ -90,13 +91,61 @@ const duration = (ms: number) => {
   return (d ? d + "d " : "") + (h ? h + "h " : "") + (m % 60) + "min"
 }
 
-const bar = (percent: number) => {
+// Thick bar for the current usage, thin bar for the projection, like the popup.
+const bar = (percent: number, thick = true) => {
   const n = Math.max(0, Math.min(20, Math.round(percent / 5)))
-  return "█".repeat(n) + "░".repeat(20 - n)
+  return (thick ? "█" : "━").repeat(n) + (thick ? "░" : "─").repeat(20 - n)
 }
 
-const format = (raw: string, now = Date.now()) => {
-  const out: string[] = []
+const count = (x: number) => (x >= 1e6 ? (x / 1e6).toFixed(1) + "M" : x >= 1e3 ? (x / 1e3).toFixed(1) + "k" : String(x))
+
+// Sums Claude Code's local session logs since each of the given timestamps.
+const loadTokens = async (sinces: number[]) => {
+  const root = join(process.env.CLAUDE_CONFIG_DIR || join(homedir(), ".claude"), "projects")
+  const sums = sinces.map(() => ({ input: 0, output: 0, cacheWrite: 0, cacheRead: 0 }))
+  const seen = sinces.map(() => new Set<string>())
+  const min = Math.min(...sinces)
+  const files = await readdir(root, { recursive: true }).catch(() => [] as string[])
+  for (const file of files) {
+    if (!file.endsWith(".jsonl")) continue
+    const path = join(root, file)
+    let data: string
+    try {
+      if ((await stat(path)).mtimeMs < min) continue
+      data = await readFile(path, "utf8")
+    } catch {
+      continue
+    }
+    for (const line of data.split("\n")) {
+      if (!line.includes("usage")) continue
+      let entry: any
+      try {
+        entry = JSON.parse(line)
+      } catch {
+        continue
+      }
+      const usage = entry?.message?.usage
+      const time = Date.parse(entry?.timestamp)
+      if (!usage || !(time >= min)) continue
+      const key = `${entry.message.id || ""}:${entry.requestId || ""}`
+      sinces.forEach((since, i) => {
+        if (time < since) return
+        if (key !== ":") {
+          if (seen[i].has(key)) return
+          seen[i].add(key)
+        }
+        sums[i].input += usage.input_tokens || 0
+        sums[i].output += usage.output_tokens || 0
+        sums[i].cacheWrite += usage.cache_creation_input_tokens || 0
+        sums[i].cacheRead += usage.cache_read_input_tokens || 0
+      })
+    }
+  }
+  return sums
+}
+
+const format = async (raw: string, now = Date.now()) => {
+  const rows: { lines: string[]; start?: number }[] = []
   for (const m of raw.matchAll(/^Current (.+?): (\d+)% used\b.*?\bresets (.+)$/gm)) {
     const [, name, used, resets] = m
     const percent = Number(used)
@@ -104,17 +153,19 @@ const format = (raw: string, now = Date.now()) => {
     const label = session ? "Session (5 h)" : /all models/i.test(name) ? "Week (all models)" : name.replace(/^week/i, "Week")
     const lines = [label, `${bar(percent)}  ${percent}% used`]
     const reset = parseReset(resets, now)
+    let start: number | undefined
     if (reset != null) {
       const window = session ? 5 * HOUR : 7 * DAY
       const remain = reset - now
       const elapsed = window - remain
-      if (elapsed < window * 0.05 || remain <= 0) lines.push("projection: too early")
+      start = reset - window
+      if (elapsed < window * 0.05 || remain <= 0) lines.push(`${bar(0, false)}  projection: too early`)
       else {
         const total = Math.round((percent * window) / elapsed)
         let note = ""
         if (percent >= 100) note = " (limit reached)"
         else if (total > 100) note = ` (limit in ~${duration(((100 - percent) * elapsed) / percent)})`
-        lines.push(`${bar(total)}  ~${total}% projected at reset${note}`)
+        lines.push(`${bar(total, false)}  ~${total}% projected at reset${note}`)
       }
       const when = new Intl.DateTimeFormat("en-GB", {
         timeZone: displayZone,
@@ -126,14 +177,25 @@ const format = (raw: string, now = Date.now()) => {
       }).format(reset)
       lines.push(`Resets: ${when} (in ${duration(remain)})`)
     } else lines.push(`Resets: ${resets}`)
-    out.push(lines.join("\n"))
+    rows.push({ lines, start })
   }
-  return "```\n" + (out.length ? out.join("\n\n") : raw) + "\n```"
+  if (!rows.length) return "```\n" + raw + "\n```"
+
+  const timed = rows.filter((row) => row.start != null)
+  if (timed.length) {
+    const tokens = await loadTokens(timed.map((row) => row.start!))
+    timed.forEach((row, i) => {
+      const t = tokens[i]
+      row.lines.push(`Tokens: ${count(t.input + t.output)} in/out (${count(t.input)} / ${count(t.output)})`)
+      row.lines.push(`Cache: ${count(t.cacheWrite)} written, ${count(t.cacheRead)} read`)
+    })
+  }
+  return "**Claude usage**\n\n```\n" + rows.map((row) => row.lines.join("\n")).join("\n\n") + "\n```"
 }
 
 const report = async () => {
   try {
-    return format(await claudeUsage())
+    return await format(await claudeUsage())
   } catch (error: any) {
     return `Claude usage unavailable: ${error?.message ?? error}`
   }

@@ -25,6 +25,12 @@ Tokens: 37.3k in/out
 - The projection extrapolates the usage so far linearly to the end of the window. It ignores pauses and bursts, so it is rough, especially early in a window ("too early" in the first 5%).
 - Token lines are summed from Claude Code's local session logs (`~/.claude/projects`, or `$CLAUDE_CONFIG_DIR/projects`) for the matching window. In the Rune variant this uses a short `node -e` helper; without Node on PATH the token lines are left out.
 
+## Text output for the web UI (server half)
+
+The web UI cannot load third-party GUI plugins. `index.ts` therefore also registers `/claude-usage` on the server: it switches the session to a local "output model" that only returns the usage text, then switches back. No request reaches a real model. Token numbers are not included.
+
+To install it on a server, put this folder in `~/.config/opencode/plugins/claude-usage`. The `claude` CLI must be signed in on that machine (`OPENCODE_CLAUDE_PATH` overrides its location). Times are shown in the system time zone, or `Europe/Berlin` if that is UTC; set `CLAUDE_USAGE_TZ` to override.
+
 ## Requirements
 
 - The Claude Code CLI (`claude`) installed and signed in. The Electron variant finds it via `OPENCODE_CLAUDE_PATH`, then `~/.local/bin/claude`, then `PATH`. The Rune variant tries `claude` on `PATH`, then `%USERPROFILE%\.local\bin\claude.exe`.

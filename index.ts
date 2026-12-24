@@ -1,6 +1,223 @@
-import { Plugin } from "@opencode/plugin"
+// Server half: a /claude-usage text command for UIs that cannot load the GUI half (e.g. the web UI).
+//
+// The command switches the session to a local "output model" that only returns the usage text, then
+// switches back. No request reaches a real model, so it costs no plan quota.
+import { Model, Plugin, Provider } from "@opencode/plugin"
+import { execFile } from "node:child_process"
+import { createServer } from "node:http"
+import { homedir } from "node:os"
+import { join } from "node:path"
+
+const PROVIDER = "claude-usage"
+const MODEL = "text"
+const MONTHS = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"]
+const HOUR = 3600000
+const DAY = 24 * HOUR
+
+const systemZone = Intl.DateTimeFormat().resolvedOptions().timeZone
+// Containers usually run in UTC; CLAUDE_USAGE_TZ overrides the zone used for display.
+const displayZone = process.env.CLAUDE_USAGE_TZ || (systemZone === "UTC" ? "Europe/Berlin" : systemZone)
+
+const run = (program: string) =>
+  new Promise<string>((resolve, reject) => {
+    execFile(program, ["-p", "/usage"], { timeout: 60000, windowsHide: true }, (error, stdout) =>
+      error ? reject(error) : resolve(String(stdout).trim()),
+    ).stdin?.end()
+  })
+
+const claudeUsage = async () => {
+  try {
+    return await run(process.env.OPENCODE_CLAUDE_PATH || "claude")
+  } catch (error: any) {
+    if (error?.code !== "ENOENT") throw error
+    return run(join(homedir(), ".local", "bin", process.platform === "win32" ? "claude.exe" : "claude"))
+  }
+}
+
+const zoneParts = (time: number, zone: string) =>
+  Object.fromEntries(
+    new Intl.DateTimeFormat("en-US", {
+      timeZone: zone,
+      hourCycle: "h23",
+      year: "numeric",
+      month: "numeric",
+      day: "numeric",
+      hour: "numeric",
+      minute: "numeric",
+    })
+      .formatToParts(time)
+      .filter((p) => p.type !== "literal")
+      .map((p) => [p.type, Number(p.value)]),
+  ) as Record<"year" | "month" | "day" | "hour" | "minute", number>
+
+// Wall clock time in `zone` -> epoch ms.
+const fromZone = (year: number, month: number, day: number, hour: number, minute: number, zone: string) => {
+  const wall = Date.UTC(year, month, day, hour, minute)
+  const offset = (time: number) => {
+    const p = zoneParts(time, zone)
+    return Date.UTC(p.year, p.month - 1, p.day, p.hour, p.minute) - Math.floor(time / 60000) * 60000
+  }
+  return wall - offset(wall - offset(wall))
+}
+
+// "Dec 24, 9:40pm (UTC)" or "9:40pm (Europe/Berlin)" -> epoch ms, or null.
+const parseReset = (text: string, now: number) => {
+  const m = text.match(/(?:([A-Za-z]{3})[a-z]* (\d+)(?:,| at)? )?(\d+)(?::(\d+))?\s*(am|pm) \(([^)]+)\)/i)
+  if (!m) return null
+  const [, mon, day, hour, minute, half, zone] = m
+  const h = (Number(hour) % 12) + (half.toLowerCase() === "pm" ? 12 : 0)
+  try {
+    const today = zoneParts(now, zone)
+    if (!mon) {
+      const time = fromZone(today.year, today.month - 1, today.day, h, Number(minute || 0), zone)
+      return time < now ? time + DAY : time
+    }
+    const month = MONTHS.indexOf(mon.toLowerCase())
+    if (month < 0) return null
+    const time = fromZone(today.year, month, Number(day), h, Number(minute || 0), zone)
+    return time < now - 30 * DAY ? fromZone(today.year + 1, month, Number(day), h, Number(minute || 0), zone) : time
+  } catch {
+    return null
+  }
+}
+
+const duration = (ms: number) => {
+  const m = Math.max(0, Math.round(ms / 60000))
+  const d = Math.floor(m / 1440)
+  const h = Math.floor((m % 1440) / 60)
+  return (d ? d + "d " : "") + (h ? h + "h " : "") + (m % 60) + "min"
+}
+
+const bar = (percent: number) => {
+  const n = Math.max(0, Math.min(20, Math.round(percent / 5)))
+  return "█".repeat(n) + "░".repeat(20 - n)
+}
+
+const format = (raw: string, now = Date.now()) => {
+  const out: string[] = []
+  for (const m of raw.matchAll(/^Current (.+?): (\d+)% used\b.*?\bresets (.+)$/gm)) {
+    const [, name, used, resets] = m
+    const percent = Number(used)
+    const session = /^session/i.test(name)
+    const label = session ? "Session (5 h)" : name.replace(/^week/i, "Woche").replace("all models", "alle Modelle")
+    const lines = [label, `${bar(percent)}  ${percent} % verbraucht`]
+    const reset = parseReset(resets, now)
+    if (reset != null) {
+      const window = session ? 5 * HOUR : 7 * DAY
+      const remain = reset - now
+      const elapsed = window - remain
+      if (elapsed < window * 0.05 || remain <= 0) lines.push("Hochrechnung: noch zu früh")
+      else {
+        const total = Math.round((percent * window) / elapsed)
+        let note = ""
+        if (percent >= 100) note = " (Limit erreicht)"
+        else if (total > 100) note = ` (Limit in ~${duration(((100 - percent) * elapsed) / percent)})`
+        lines.push(`${bar(total)}  ~${total} % bis zum Reset${note}`)
+      }
+      const when = new Intl.DateTimeFormat("de-DE", {
+        timeZone: displayZone,
+        weekday: "short",
+        day: "2-digit",
+        month: "2-digit",
+        hour: "2-digit",
+        minute: "2-digit",
+      }).format(reset)
+      lines.push(`Reset: ${when} (in ${duration(remain)})`)
+    } else lines.push(`Reset: ${resets}`)
+    out.push(lines.join("\n"))
+  }
+  return "```\n" + (out.length ? out.join("\n\n") : raw) + "\n```"
+}
+
+const report = async () => {
+  try {
+    return format(await claudeUsage())
+  } catch (error: any) {
+    return `Claude usage nicht verfügbar: ${error?.message ?? error}`
+  }
+}
+
+// Minimal OpenAI-compatible endpoint: every request is answered with the current usage text.
+const startOutputModel = async () => {
+  const server = createServer((request, response) => {
+    let body = ""
+    request.on("data", (chunk) => (body += chunk))
+    request.on("end", async () => {
+      // OpenCode asks the session's model for a title too; answer that without fetching the usage.
+      const content = /You name conversations so the user can find them/i.test(body) ? "Claude usage" : await report()
+      const base = { id: "claude-usage", created: Math.floor(Date.now() / 1000), model: MODEL }
+      const usage = { prompt_tokens: 0, completion_tokens: 0, total_tokens: 0 }
+      if (!/"stream"\s*:\s*true/.test(body)) {
+        response.writeHead(200, { "content-type": "application/json" })
+        const message = { role: "assistant", content }
+        response.end(
+          JSON.stringify({ ...base, object: "chat.completion", choices: [{ index: 0, message, finish_reason: "stop" }], usage }),
+        )
+        return
+      }
+      response.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-cache" })
+      const send = (choice: object, extra: object = {}) =>
+        response.write(`data: ${JSON.stringify({ ...base, object: "chat.completion.chunk", choices: [choice], ...extra })}\n\n`)
+      send({ index: 0, delta: { role: "assistant", content }, finish_reason: null })
+      send({ index: 0, delta: {}, finish_reason: "stop" }, { usage })
+      response.end("data: [DONE]\n\n")
+    })
+  })
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve))
+  server.unref()
+  return server
+}
 
 export default Plugin.define({
   id: "claude-usage",
-  setup() {},
+  async setup(ctx) {
+    const server = await startOutputModel()
+    const port = (server.address() as { port: number }).port
+    const providerID = Provider.ID.make(PROVIDER)
+    const output = { providerID, id: Model.ID.make(MODEL) }
+
+    await ctx.provider.transform((editor) => {
+      editor.add({
+        info: {
+          ...Provider.Info.empty(providerID),
+          name: "Claude usage (local output)",
+          activation: "enabled",
+          package: "@opencode/ai/providers/openai-compatible",
+          settings: { baseURL: `http://127.0.0.1:${port}/v1`, apiKey: "local" },
+        },
+        models: [
+          {
+            ...Model.Info.default(providerID, output.id),
+            name: "Claude usage (text output)",
+            limit: { context: 1000000, output: 8000 },
+          },
+        ],
+      })
+    })
+
+    await ctx.command.transform((editor) => {
+      editor.add({
+        name: "claude-usage",
+        description: "Claude-Limits (Session und Woche) mit Hochrechnung anzeigen",
+        execute: async ({ sessionID, delivery }) => {
+          const current = (await ctx.session.get({ sessionID }))?.model
+          // A session that never had an explicit model falls back to the configured default.
+          const previous =
+            current && current.providerID !== providerID ? current : await (ctx.model as any).default?.()
+          await ctx.session.switchModel({ sessionID, model: output })
+          try {
+            await ctx.session.prompt({ sessionID, text: "/claude-usage", delivery })
+            await ctx.session.wait({ sessionID })
+          } finally {
+            const model = previous?.data ?? previous
+            if (model) await ctx.session.switchModel({ sessionID, model: { providerID: model.providerID, id: model.id, variant: model.variant } })
+          }
+        },
+      })
+    })
+
+    return () => {
+      server.close()
+    }
+  },
 })

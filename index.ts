@@ -101,22 +101,22 @@ const format = (raw: string, now = Date.now()) => {
     const [, name, used, resets] = m
     const percent = Number(used)
     const session = /^session/i.test(name)
-    const label = session ? "Session (5 h)" : name.replace(/^week/i, "Woche").replace("all models", "alle Modelle")
-    const lines = [label, `${bar(percent)}  ${percent} % verbraucht`]
+    const label = session ? "Session (5 h)" : /all models/i.test(name) ? "Week (all models)" : name.replace(/^week/i, "Week")
+    const lines = [label, `${bar(percent)}  ${percent}% used`]
     const reset = parseReset(resets, now)
     if (reset != null) {
       const window = session ? 5 * HOUR : 7 * DAY
       const remain = reset - now
       const elapsed = window - remain
-      if (elapsed < window * 0.05 || remain <= 0) lines.push("Hochrechnung: noch zu früh")
+      if (elapsed < window * 0.05 || remain <= 0) lines.push("projection: too early")
       else {
         const total = Math.round((percent * window) / elapsed)
         let note = ""
-        if (percent >= 100) note = " (Limit erreicht)"
-        else if (total > 100) note = ` (Limit in ~${duration(((100 - percent) * elapsed) / percent)})`
-        lines.push(`${bar(total)}  ~${total} % bis zum Reset${note}`)
+        if (percent >= 100) note = " (limit reached)"
+        else if (total > 100) note = ` (limit in ~${duration(((100 - percent) * elapsed) / percent)})`
+        lines.push(`${bar(total)}  ~${total}% projected at reset${note}`)
       }
-      const when = new Intl.DateTimeFormat("de-DE", {
+      const when = new Intl.DateTimeFormat("en-GB", {
         timeZone: displayZone,
         weekday: "short",
         day: "2-digit",
@@ -124,8 +124,8 @@ const format = (raw: string, now = Date.now()) => {
         hour: "2-digit",
         minute: "2-digit",
       }).format(reset)
-      lines.push(`Reset: ${when} (in ${duration(remain)})`)
-    } else lines.push(`Reset: ${resets}`)
+      lines.push(`Resets: ${when} (in ${duration(remain)})`)
+    } else lines.push(`Resets: ${resets}`)
     out.push(lines.join("\n"))
   }
   return "```\n" + (out.length ? out.join("\n\n") : raw) + "\n```"
@@ -135,7 +135,7 @@ const report = async () => {
   try {
     return format(await claudeUsage())
   } catch (error: any) {
-    return `Claude usage nicht verfügbar: ${error?.message ?? error}`
+    return `Claude usage unavailable: ${error?.message ?? error}`
   }
 }
 
@@ -215,7 +215,7 @@ export default Plugin.define({
     await ctx.command.transform((editor) => {
       editor.add({
         name: "claude-usage",
-        description: "Claude-Limits (Session und Woche) mit Hochrechnung anzeigen",
+        description: "Show your official Claude plan limits (session and week) with a projection",
         execute: async ({ sessionID, delivery }) => {
           const current = (await ctx.session.get({ sessionID }))?.model
           // A session that never had an explicit model falls back to the configured default.

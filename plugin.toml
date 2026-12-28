@@ -1,8 +1,8 @@
 id = "claude-usage"
 name = "Claude Usage"
 version = "1.1.0"
-contract = "1.19"
-description = "Shows your official Claude plan limits (session and week) in a popup via /claude-usage."
+contract = "1.22"
+description = "Shows Claude and ChatGPT usage in a shared popup."
 entry = "init.js"
-capabilities = ["process"]
+capabilities = ["process", "server-rpc"]
 license = "MIT"

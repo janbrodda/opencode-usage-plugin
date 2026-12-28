@@ -1,18 +1,20 @@
-// Server half: a /claude-usage text command for UIs that cannot load the GUI half (e.g. the web UI).
-//
-// The command switches the session to a local "output model" that only returns the usage text, then
-// switches back. No request reaches a real model, so it costs no plan quota.
 import { Model, Plugin, Provider } from "@opencode/plugin"
+import { Rpc } from "@opencode/plugin/rpc"
+import { OpenCode } from "@opencode/client"
+import { Service } from "@opencode/client/service"
+import { z } from "zod"
 import { execFile } from "node:child_process"
 import { existsSync } from "node:fs"
 import { readdir, readFile, stat } from "node:fs/promises"
-import { createServer } from "node:http"
 import { homedir } from "node:os"
-import { dirname, join } from "node:path"
+import { join } from "node:path"
 import { fileURLToPath } from "node:url"
+import { localUsageCommands, recoverModels, type LocalJob } from "./src/local-command"
+import { registerLocalHooks } from "./src/local-hooks"
+import { createUsageProvider, LOCAL_MODEL, LOCAL_PROVIDER, makeLocalModel } from "./src/local-provider"
+import { chatGptReport, projectWindow, renderReport, reportSchema, type Report, type UsageRow } from "./src/presentation"
+import { readSnapshot } from "./src/service"
 
-const PROVIDER = "claude-usage"
-const MODEL = "text"
 const MONTHS = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"]
 const HOUR = 3600000
 const DAY = 24 * HOUR
@@ -84,19 +86,6 @@ const parseReset = (text: string, now: number) => {
   }
 }
 
-const duration = (ms: number) => {
-  const m = Math.max(0, Math.round(ms / 60000))
-  const d = Math.floor(m / 1440)
-  const h = Math.floor((m % 1440) / 60)
-  return (d ? d + "d " : "") + (h ? h + "h " : "") + (m % 60) + "min"
-}
-
-// Thick bar for the current usage, thin bar for the projection, like the popup.
-const bar = (percent: number, thick = true) => {
-  const n = Math.max(0, Math.min(20, Math.round(percent / 5)))
-  return (thick ? "█" : "▄").repeat(n) + (thick ? "░" : "▁").repeat(20 - n)
-}
-
 const count = (x: number) => (x >= 1e6 ? (x / 1e6).toFixed(1) + "M" : x >= 1e3 ? (x / 1e3).toFixed(1) + "k" : String(x))
 
 // Sums Claude Code's local session logs since each of the given timestamps.
@@ -144,159 +133,124 @@ const loadTokens = async (sinces: number[]) => {
   return sums
 }
 
-const format = async (raw: string, now = Date.now()) => {
-  const rows: { lines: string[]; start?: number }[] = []
+export const formatClaude = async (raw: string, now = Date.now()) => {
+  const rows: (UsageRow & { start?: number })[] = []
   for (const m of raw.matchAll(/^Current (.+?): (\d+)% used\b.*?\bresets (.+)$/gm)) {
     const [, name, used, resets] = m
     const percent = Number(used)
     const session = /^session/i.test(name)
     const label = session ? "Session (5 h)" : /all models/i.test(name) ? "Week (all models)" : name.replace(/^week/i, "Week")
-    const lines = [label, `${bar(percent)}  ${percent}% used`]
     const reset = parseReset(resets, now)
-    let start: number | undefined
     if (reset != null) {
       const window = session ? 5 * HOUR : 7 * DAY
-      const remain = reset - now
-      const elapsed = window - remain
-      start = reset - window
-      if (elapsed < window * 0.05 || remain <= 0) lines.push(`${bar(0, false)}  projection: too early`)
-      else {
-        const total = Math.round((percent * window) / elapsed)
-        let note = ""
-        if (percent >= 100) note = " (limit reached)"
-        else if (total > 100) note = ` (limit in ~${duration(((100 - percent) * elapsed) / percent)})`
-        lines.push(`${bar(total, false)}  ~${total}% projected at reset${note}`)
-      }
-      const when = new Intl.DateTimeFormat("en-GB", {
-        timeZone: displayZone,
-        weekday: "short",
-        day: "2-digit",
-        month: "2-digit",
-        hour: "2-digit",
-        minute: "2-digit",
-      }).format(reset)
-      lines.push(`Resets: ${when} (in ${duration(remain)})`)
-    } else lines.push(`Resets: ${resets}`)
-    rows.push({ lines, start })
+      rows.push({ label, pct: percent, ...projectWindow(percent, reset, window, now, displayZone), start: reset - window })
+    } else rows.push({ label, pct: percent, resets: `Resets: ${resets}` })
   }
-  if (!rows.length) return "```\n" + raw + "\n```"
+  if (!rows.length) return { raw }
 
   const timed = rows.filter((row) => row.start != null)
   if (timed.length) {
     const tokens = await loadTokens(timed.map((row) => row.start!))
     timed.forEach((row, i) => {
       const t = tokens[i]
-      row.lines.push(`Tokens: ${count(t.input + t.output)} in/out (${count(t.input)} / ${count(t.output)})`)
-      row.lines.push(`Cache: ${count(t.cacheWrite)} written, ${count(t.cacheRead)} read`)
+      row.details = [
+        `Tokens: ${count(t.input + t.output)} in/out (${count(t.input)} / ${count(t.output)})`,
+        `Cache: ${count(t.cacheWrite)} written, ${count(t.cacheRead)} read`,
+      ]
     })
   }
-  return "**Claude usage**\n\n```\n" + rows.map((row) => row.lines.join("\n")).join("\n\n") + "\n```"
+  return { rows }
 }
 
-const report = async () => {
+const claudeReport = async (): Promise<Report> => {
   try {
-    return await format(await claudeUsage())
-  } catch (error: any) {
-    return `Claude usage unavailable: ${error?.message ?? error}`
-  }
-}
-
-// OpenCode also asks the session's model for a title. Only the system prompt identifies that request:
-// the rest of the body holds the conversation, which may quote the same words.
-const isTitleRequest = (body: string) => {
-  try {
-    const first = JSON.parse(body).messages?.[0]
-    const text = Array.isArray(first?.content) ? first.content.map((part: any) => part.text).join("") : first?.content
-    return first?.role === "system" && String(text).startsWith("You name conversations")
+    return { title: "Claude", ...await formatClaude(await claudeUsage()) }
   } catch {
-    return false
+    return { title: "Claude", error: "Could not read Claude usage. Check that Claude Code is installed and signed in on the server." }
   }
 }
 
-// Minimal OpenAI-compatible endpoint: every request is answered with the current usage text.
-const startOutputModel = async () => {
-  const server = createServer((request, response) => {
-    let body = ""
-    request.on("data", (chunk) => (body += chunk))
-    request.on("end", async () => {
-      const content = isTitleRequest(body) ? "Claude usage" : await report()
-      const base = { id: "claude-usage", created: Math.floor(Date.now() / 1000), model: MODEL }
-      const usage = { prompt_tokens: 0, completion_tokens: 0, total_tokens: 0 }
-      if (!/"stream"\s*:\s*true/.test(body)) {
-        response.writeHead(200, { "content-type": "application/json" })
-        const message = { role: "assistant", content }
-        response.end(
-          JSON.stringify({ ...base, object: "chat.completion", choices: [{ index: 0, message, finish_reason: "stop" }], usage }),
-        )
-        return
-      }
-      response.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-cache" })
-      const send = (choice: object, extra: object = {}) =>
-        response.write(`data: ${JSON.stringify({ ...base, object: "chat.completion.chunk", choices: [choice], ...extra })}\n\n`)
-      send({ index: 0, delta: { role: "assistant", content }, finish_reason: null })
-      send({ index: 0, delta: {}, finish_reason: "stop" }, { usage })
-      response.end("data: [DONE]\n\n")
-    })
-  })
-  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve))
-  server.unref()
-  return server
-}
+const usageRpc = Rpc.define({
+  id: "claude-usage",
+  methods: {
+    chatgpt: {
+      input: z.object({ sessionID: z.string().min(1) }),
+      output: reportSchema,
+    },
+  },
+  events: {},
+})
 
 export default Plugin.define({
   id: "claude-usage",
   async setup(ctx) {
-    // Opt-in per machine: where the GUI half works, a second command of the same name would only get in the way.
-    const folder = dirname(fileURLToPath(import.meta.url))
-    if (!existsSync(join(folder, ".enable-text-command"))) return
+    const client = async () => {
+      const endpoint = await Service.discover()
+      if (!endpoint) throw new Error("The OpenCode service could not be discovered.")
+      return OpenCode.make({ baseUrl: endpoint.url, headers: Service.headers(endpoint) })
+    }
+    const chatgpt = async (sessionID: string): Promise<Report> => {
+      try {
+        return chatGptReport(await readSnapshot(ctx, client, sessionID), displayZone)
+      } catch {
+        return { title: "ChatGPT / OpenAI", error: "Could not read ChatGPT usage for this session." }
+      }
+    }
 
-    const server = await startOutputModel()
-    const port = (server.address() as { port: number }).port
-    const providerID = Provider.ID.make(PROVIDER)
-    const output = { providerID, id: Model.ID.make(MODEL) }
+    const registrations: { dispose(): Promise<void> }[] = [
+      await ctx.rpc.register(usageRpc, { chatgpt: ({ sessionID }) => chatgpt(sessionID) }),
+    ]
+    const dispose = async () => { for (const registration of registrations.reverse()) await registration.dispose() }
+    // The popup always has its read-only RPC. The commands for web/TUI are opt-in.
+    const marker = fileURLToPath(new URL("../.enable-text-command", import.meta.url))
+    if (ctx.options.enableTextCommand !== true && !existsSync(marker)) return dispose
 
-    await ctx.provider.transform((editor) => {
-      editor.add({
+    const jobs = new Map<string, LocalJob>()
+    try {
+      const providerID = Provider.ID.make(LOCAL_PROVIDER)
+      const modelID = Model.ID.make(LOCAL_MODEL)
+      registrations.push(await registerLocalHooks(ctx, jobs))
+      registrations.push(await ctx.aisdk.hook("sdk", event => {
+        if (event.model.providerID === LOCAL_PROVIDER) event.sdk = createUsageProvider()
+      }))
+      registrations.push(await ctx.aisdk.hook("language", event => {
+        if (event.model.providerID === LOCAL_PROVIDER) event.language = makeLocalModel(event.model.modelID)
+      }))
+      registrations.push(await ctx.provider.transform(editor => editor.add({
         info: {
           ...Provider.Info.empty(providerID),
-          name: "Claude usage (local output)",
+          name: "Usage (local output)",
           activation: "enabled",
-          package: "@opencode/ai/providers/openai-compatible",
-          settings: { baseURL: `http://127.0.0.1:${port}/v1`, apiKey: "local" },
+          package: "aisdk:" + new URL("./src/local-provider.js", import.meta.url).href,
         },
-        models: [
-          {
-            ...Model.Info.default(providerID, output.id),
-            name: "Claude usage (text output)",
-            limit: { context: 1000000, output: 8000 },
-          },
-        ],
-      })
-    })
-
-    await ctx.command.transform((editor) => {
-      editor.add({
-        name: "claude-usage",
-        description: "Show your official Claude plan limits: session and week, with projection",
-        execute: async ({ sessionID, delivery }) => {
-          const current = (await ctx.session.get({ sessionID }))?.model
-          // A session that never had an explicit model falls back to the configured default.
-          const previous =
-            current && current.providerID !== providerID ? current : await (ctx.model as any).default?.()
-          await ctx.session.switchModel({ sessionID, model: output })
-          try {
-            await ctx.session.prompt({ sessionID, text: "/claude-usage", delivery })
-            await ctx.session.wait({ sessionID })
-          } finally {
-            const model = previous?.data ?? previous
-            if (model) await ctx.session.switchModel({ sessionID, model: { providerID: model.providerID, id: model.id, variant: model.variant } })
-          }
-        },
-      })
-    })
-
-    return () => {
-      server.close()
+        models: [{
+          ...Model.Info.default(providerID, modelID),
+          name: "Usage (local output)",
+          capabilities: { tools: false, input: ["text"], output: ["text"] },
+          limit: { context: 1_000_000_000, output: 4096 },
+          cost: [],
+        }],
+      })))
+      let recovery: Promise<void> | undefined
+      const commandClient = async () => {
+        const connected = await client()
+        // The service may still be starting when this plugin registers.
+        recovery ??= recoverModels(ctx, connected).catch(error => {
+          recovery = undefined
+          throw error
+        })
+        await recovery
+        return connected
+      }
+      const commands = localUsageCommands(ctx, commandClient, jobs, [
+        { name: "claude-usage", description: "Show Claude plan limits", report: async () => renderReport(await claudeReport()) },
+        { name: "chatgpt-usage", description: "Show ChatGPT limits and chat cost estimates", report: async id => renderReport(await chatgpt(id)) },
+      ])
+      registrations.push(await ctx.command.transform(editor => { for (const command of commands) editor.add(command) }))
+      return dispose
+    } catch (error) {
+      await dispose()
+      throw error
     }
   },
 })

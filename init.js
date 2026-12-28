@@ -1,7 +1,5 @@
 "use strict"
-// OpenCode Rune plugin: /claude-usage shows your official Claude plan limits in a popup.
-// Data source: `claude -p "/usage"` (the real Claude Code CLI). Token sums come from Claude Code's local logs
-// via a short `node -e` helper; without Node the token lines are simply left out.
+// Claude uses the local CLI; the ChatGPT section comes from the read-only server RPC.
 const plugin = require("@opencode/plugin")
 const ui = require("@opencode/ui")
 
@@ -10,6 +8,8 @@ module.exports = plugin.defineWindow((ctx) => {
   const Toast = ctx.GetService("Toast")
   const Dialog = ctx.GetService("Dialog")
   const System = ctx.GetService("System")
+  const App = ctx.GetService("App")
+  const Server = ctx.GetService("Server")
 
   // ---- Token helper (runs in Node): sums Claude Code's local session logs since given timestamps -------------------
   const TOKEN_JS = [
@@ -166,12 +166,27 @@ module.exports = plugin.defineWindow((ctx) => {
       if (toks && toks.length === withStart.length) {
         withStart.forEach((r, i) => {
           const t = toks[i]
-          r.tokens = "Tokens: " + n(t.input + t.output) + " in/out (" + n(t.input) + " / " + n(t.output) + ")"
-          r.cache = "Cache: " + n(t.cacheWrite) + " written, " + n(t.cacheRead) + " read"
+          r.details = [
+            "Tokens: " + n(t.input + t.output) + " in/out (" + n(t.input) + " / " + n(t.output) + ")",
+            "Cache: " + n(t.cacheWrite) + " written, " + n(t.cacheRead) + " read",
+          ]
         })
       }
     }
     return { rows: rows }
+  }
+
+  const collectChatGPT = async () => {
+    const title = "ChatGPT / OpenAI"
+    const route = App.Route()
+    if (!route.sessionId) return { title, error: "Open a chat to view its OpenAI cost estimate and subscription usage." }
+    const result = await Server.RpcAsync("claude-usage", "chatgpt", { sessionID: route.sessionId }, {
+      server: route.server, directory: route.directory, timeout: 60,
+    })
+    if (!result.ok || !result.json?.output) {
+      return { title, error: "The usage server plugin did not answer. Check that it is installed on this OpenCode server." }
+    }
+    return result.json.output
   }
 
   // ---- UI ------------------------------------------------------------------------------------------------------
@@ -196,49 +211,62 @@ module.exports = plugin.defineWindow((ctx) => {
       kids.push(ui.row({ gap: 8, align: "center" }, [bar(flat, false, flat > 100), ui.text(r.projText, { size: 12, color: "text-weak" })]))
     }
     if (r.resets) kids.push(ui.text(r.resets, { size: 12, color: "text-weak" }))
-    if (r.tokens) kids.push(ui.text(r.tokens, { size: 12, color: "text-weak" }))
-    if (r.cache) kids.push(ui.text(r.cache, { size: 12, color: "text-weak" }))
+    for (const line of r.details || []) kids.push(ui.text(line, { size: 12, color: "text-weak", wrap: true }))
     return ui.col({ gap: 4 }, kids)
   }
 
   ctx.AddDialog({
     id: "usage",
-    title: "Claude usage",
+    title: "Usage",
     size: "medium",
     render: (view, props) => {
       const d = (props && props.data) || {}
-      const body = []
-      if (d.error) body.push(ui.text("Error: " + d.error, { size: 13, color: "status-danger", wrap: true }))
-      else if (d.raw) body.push(ui.text(d.raw, { size: 12, mono: true, wrap: true, color: "text-base", selectable: true }))
-      else (d.rows || []).forEach((r, i) => body.push(section(r)))
+      const report = d.report
+      if (!report) return null
+      const body = [ui.text(report.title, { weight: 600, size: 15, color: "text-strong" })]
+      if (report.error) body.push(ui.text(report.error, { size: 13, color: "status-danger", wrap: true }))
+      else if (report.raw) body.push(ui.text(report.raw, { size: 12, mono: true, wrap: true, color: "text-base", selectable: true }))
+      else for (const row of report.rows || []) body.push(section(row))
+      for (const line of report.details || []) body.push(ui.text(line, { size: 12, color: "text-weak", wrap: true, selectable: true }))
       return ui.col({ gap: 16, pad: 20, w: "full" }, [
         ui.col({ gap: 14 }, body),
         ui.row({ gap: 8, justify: "end" }, [
-          ui.button({ text: "Refresh", variant: "secondary", onPress: () => void show() }),
+          ui.button({ text: "Refresh", variant: "secondary", onPress: () => void show(d.scope) }),
           ui.button({ text: "OK", variant: "primary", onPress: () => Dialog.Close() }),
         ]),
       ])
     },
   })
 
-  const show = async () => {
-    const loading = Toast.Show({ title: "Loading Claude usage …", variant: "loading", persistent: true })
-    let data
+  const safeCollect = async (title, load) => {
     try {
-      data = await collect()
+      return { title, ...await load() }
     } catch (e) {
-      data = { error: e && e.message ? e.message : String(e) }
+      return { title, error: e && e.message ? e.message : String(e) }
     }
-    loading.Dismiss()
-    Dialog.Open("usage", data)
   }
 
-  ctx.AddCommand({
-    id: "claude-usage",
-    title: "Show Claude usage",
-    description: "Show your official Claude plan limits: session and week, with projection",
-    keywords: "claude usage quota limit subscription plan",
-    slash: { name: "claude-usage" },
-    run: () => show(),
-  })
+  let latestRequest = 0
+  const providers = {
+    "claude-usage": { title: "Claude", load: collect },
+    "chatgpt-usage": { title: "ChatGPT / OpenAI", load: collectChatGPT },
+  }
+  const show = async (scope) => {
+    const { title, load } = providers[scope]
+    const request = ++latestRequest
+    const loading = Toast.Show({ title: "Loading usage …", variant: "loading", persistent: true })
+    try {
+      const report = await safeCollect(title, load)
+      if (request === latestRequest) Dialog.Open("usage", { scope, report })
+    } finally {
+      loading.Dismiss()
+    }
+  }
+
+  for (const [id, title] of [
+    ["claude-usage", "Show Claude usage"],
+    ["chatgpt-usage", "Show ChatGPT usage"],
+  ]) {
+    ctx.AddCommand({ id, title, keywords: "usage quota limit subscription plan", slash: { name: id }, run: () => show(id) })
+  }
 })

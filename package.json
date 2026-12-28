@@ -1,7 +1,7 @@
 {
   "name": "opencode-claude-usage",
   "version": "0.1.0",
-  "description": "OpenCode Desktop plugin: /claude-usage shows your Claude plan limits and local token usage in a popup",
+  "description": "Claude and ChatGPT usage for OpenCode Desktop, TUI and web",
   "type": "module",
   "license": "MIT",
   "repository": {
@@ -9,10 +9,23 @@
     "url": "git+https://github.com/janbrodda/opencode-claude-usage.git"
   },
   "exports": {
-    ".": "./index.ts",
+    ".": "./dist/index.js",
     "./gui-experimental": "./plugin.toml"
   },
+  "scripts": {
+    "build": "tsc --noEmit && esbuild index.ts src/local-provider.ts --bundle --platform=node --format=esm --packages=external --outdir=dist --outbase=.",
+    "test": "tsx --test tests/*.test.ts"
+  },
   "dependencies": {
-    "@opencode/plugin": "latest"
+    "@opencode/client": "2.6.7",
+    "@opencode/plugin": "2.6.7",
+    "zod": "^4.4.3"
+  },
+  "devDependencies": {
+    "@ai-sdk/provider": "^3.0.0",
+    "@types/node": "^26.0.0",
+    "esbuild": "^0.28.0",
+    "tsx": "^4.20.0",
+    "typescript": "^5.9.0"
   }
 }

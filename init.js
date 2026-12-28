@@ -177,10 +177,9 @@ module.exports = plugin.defineWindow((ctx) => {
   }
 
   const collectChatGPT = async () => {
-    const title = "ChatGPT / OpenAI"
+    const title = "ChatGPT"
     const route = App.Route()
-    if (!route.sessionId) return { title, error: "Open a chat to view its OpenAI cost estimate and subscription usage." }
-    const result = await Server.RpcAsync("claude-usage", "chatgpt", { sessionID: route.sessionId }, {
+    const result = await Server.RpcAsync("claude-usage", "chatgpt", {}, {
       server: route.server, directory: route.directory, timeout: 60,
     })
     if (!result.ok || !result.json?.output) {
@@ -249,7 +248,7 @@ module.exports = plugin.defineWindow((ctx) => {
   let latestRequest = 0
   const providers = {
     "claude-usage": { title: "Claude", load: collect },
-    "chatgpt-usage": { title: "ChatGPT / OpenAI", load: collectChatGPT },
+    "chatgpt-usage": { title: "ChatGPT", load: collectChatGPT },
   }
   const show = async (scope) => {
     const { title, load } = providers[scope]
@@ -265,7 +264,7 @@ module.exports = plugin.defineWindow((ctx) => {
 
   for (const [id, title, description] of [
     ["claude-usage", "Show Claude usage", "Show your official Claude plan limits: session and week, with projection"],
-    ["chatgpt-usage", "Show ChatGPT usage", "Show ChatGPT plan limits and the estimated API cost of this chat"],
+    ["chatgpt-usage", "Show ChatGPT usage", "Show ChatGPT plan limits and additional credits"],
   ]) {
     ctx.AddCommand({ id, title, description, keywords: "usage quota limit subscription plan", slash: { name: id }, run: () => show(id) })
   }

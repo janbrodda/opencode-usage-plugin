@@ -13,7 +13,7 @@ import { localUsageCommands, recoverModels, type LocalJob } from "./src/local-co
 import { registerLocalHooks } from "./src/local-hooks"
 import { createUsageProvider, LOCAL_MODEL, LOCAL_PROVIDER, makeLocalModel } from "./src/local-provider"
 import { chatGptReport, projectWindow, renderReport, reportSchema, type Report, type UsageRow } from "./src/presentation"
-import { readSnapshot } from "./src/service"
+import { readChatGptQuota } from "./src/service"
 
 const MONTHS = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"]
 const HOUR = 3600000
@@ -174,7 +174,7 @@ const usageRpc = Rpc.define({
   id: "claude-usage",
   methods: {
     chatgpt: {
-      input: z.object({ sessionID: z.string().min(1) }),
+      input: z.object({}),
       output: reportSchema,
     },
   },
@@ -189,16 +189,10 @@ export default Plugin.define({
       if (!endpoint) throw new Error("The OpenCode service could not be discovered.")
       return OpenCode.make({ baseUrl: endpoint.url, headers: Service.headers(endpoint) })
     }
-    const chatgpt = async (sessionID: string): Promise<Report> => {
-      try {
-        return chatGptReport(await readSnapshot(ctx, client, sessionID), displayZone)
-      } catch {
-        return { title: "ChatGPT / OpenAI", error: "Could not read ChatGPT usage for this session." }
-      }
-    }
+    const chatgpt = async () => chatGptReport(await readChatGptQuota(ctx), displayZone)
 
     const registrations: { dispose(): Promise<void> }[] = [
-      await ctx.rpc.register(usageRpc, { chatgpt: ({ sessionID }) => chatgpt(sessionID) }),
+      await ctx.rpc.register(usageRpc, { chatgpt }),
     ]
     const dispose = async () => { for (const registration of registrations.reverse()) await registration.dispose() }
     // The popup always has its read-only RPC. The commands for web/TUI are opt-in.
@@ -244,7 +238,7 @@ export default Plugin.define({
       }
       const commands = localUsageCommands(ctx, commandClient, jobs, [
         { name: "claude-usage", description: "Show Claude plan limits", report: async () => renderReport(await claudeReport()) },
-        { name: "chatgpt-usage", description: "Show ChatGPT limits and chat cost estimates", report: async id => renderReport(await chatgpt(id)) },
+        { name: "chatgpt-usage", description: "Show ChatGPT plan limits and additional credits", report: async () => renderReport(await chatgpt()) },
       ])
       registrations.push(await ctx.command.transform(editor => { for (const command of commands) editor.add(command) }))
       return dispose

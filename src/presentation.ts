@@ -1,5 +1,5 @@
 import { z } from "zod"
-import type { Snapshot } from "./types"
+import type { Quota } from "./types"
 
 const rowSchema = z.object({
   label: z.string(),
@@ -46,13 +46,8 @@ export function projectWindow(pct: number, reset: number, window: number | undef
 const number = new Intl.NumberFormat("en-US", { maximumFractionDigits: 2 })
 const usd = new Intl.NumberFormat("en-US", { style: "currency", currency: "USD" })
 
-export function chatGptReport(snapshot: Snapshot, timeZone: string): Report {
-  const { quota, summary } = snapshot
-  const partial = summary.unpricedMessages > 0 || summary.missingUsageMessages > 0 || summary.pendingMessages > 0
-  const estimate = !snapshot.summaryAvailable || summary.estimatedUsd === null
-    ? "unavailable"
-    : `${usd.format(summary.estimatedUsd)}${partial ? " (partial estimate)" : ""}`
-  const details = [`Current chat (API cost estimate): ${estimate}`]
+export function chatGptReport(quota: Quota, timeZone: string): Report {
+  const details = []
   if (quota.credits?.unlimited) details.push("Additional credits: unlimited")
   else if (quota.credits?.balance !== undefined) details.push(`Additional credits: ${number.format(quota.credits.balance)}`)
   if (quota.status === "unavailable") details.push(quota.reason || "No ChatGPT quota returned.")
@@ -77,7 +72,7 @@ export function chatGptReport(snapshot: Snapshot, timeZone: string): Report {
       details,
     }
   })
-  return { title: "ChatGPT / OpenAI", rows, details }
+  return { title: "ChatGPT", rows, details }
 }
 
 const bar = (pct: number, thick: boolean) => {

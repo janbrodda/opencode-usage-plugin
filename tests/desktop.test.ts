@@ -23,13 +23,13 @@ test("each desktop command uses the shared dialog with only its own provider", a
   module.exports({
     GetService(name: string) {
       return {
-        App: { Route: () => ({ sessionId: "test-chat", server: "local", directory: "/test" }) },
-        Server: { RpcAsync: async (id: string, method: string, input: { sessionID: string }) => {
+        App: { Route: () => ({ server: "local", directory: "/test" }) },
+        Server: { RpcAsync: async (id: string, method: string, input: object) => {
           rpcRequests++
           assert.equal(id, "claude-usage")
           assert.equal(method, "chatgpt")
-          assert.equal(input.sessionID, "test-chat")
-          return { ok: true, json: { output: { title: "ChatGPT / OpenAI", rows: [
+          assert.deepEqual(Object.keys(input), [])
+          return { ok: true, json: { output: { title: "ChatGPT", rows: [
             { label: "Codex (5 h)", pct: 42, projection: 110, projText: "~110% projected at reset" },
           ] } } }
         } },
@@ -50,7 +50,7 @@ test("each desktop command uses the shared dialog with only its own provider", a
   assert.equal(rpcRequests, 1)
   const view = JSON.stringify(render!(null, { data: popup }))
   assert.doesNotMatch(view, /Claude is unavailable/)
-  assert.match(view, /ChatGPT \/ OpenAI/)
+  assert.match(view, /ChatGPT/)
   assert.match(view, /42% used/)
   assert.match(view, /110% projected at reset/)
   assert.match(view, /status-danger/)

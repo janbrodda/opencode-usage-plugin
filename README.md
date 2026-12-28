@@ -5,7 +5,7 @@ A usage plugin for **OpenCode 2.6.7**. Desktop displays Claude and ChatGPT usage
 | Command | Shows |
 | --- | --- |
 | `/claude-usage` | Claude plan limits and local Claude Code token counts |
-| `/chatgpt-usage` | ChatGPT subscription limits when available, and API-equivalent cost estimates for the current OpenCode chat |
+| `/chatgpt-usage` | ChatGPT subscription limits and additional credits, when available |
 
 Each limit has a thick bar for current usage. When the start and reset time can be derived from the response, a thinner bar projects where usage will land at the next reset. The projection is linear and ignores pauses and bursts. The popup highlights projected values over 100% in red. Example:
 
@@ -54,10 +54,10 @@ An empty `.enable-text-command` file at the checkout root still works. Connect t
 
 - **Claude:** `claude -p "/usage"` supplies account percentages and resets. Claude Code must be installed and signed in on the machine running it. The server checks `OPENCODE_CLAUDE_PATH`, `PATH`, then `~/.local/bin/claude`; Desktop checks `PATH` and the Windows native installer location. Token counts are approximate and local to that machine, based on `~/.claude/projects` or `$CLAUDE_CONFIG_DIR/projects`. The popup omits the token lines without Node on `PATH`. If the English CLI output changes shape, the raw output is shown instead.
 - **ChatGPT:** Legacy Codex OAuth connections can read rolling limits, additional credit balances and any Business individual budget through the Codex usage endpoint. This read-only endpoint is not a stable public API. The native **Sign in with ChatGPT** token-sharing grant does not authorize it; the plugin shows a [usage settings link](https://chatgpt.com/settings/usage) instead. An OpenAI API key alone has no subscription quota. Credentials stay in the OpenCode server and are never returned to the popup.
-- **Chat cost estimate:** OpenCode's recorded tokens in the current chat are priced using model catalog prices or the included OpenAI price snapshot. This is a reference estimate, not account-wide API usage, an invoice, or an extra subscription charge. Business credit budgets are also shown at the reference rate of $0.04 per credit; that rate is not applied to additional Codex credits.
+- **Business budgets:** Credit budgets are also shown at the reference rate of $0.04 per credit. This rate is not applied to additional Codex credits.
 - **Time zones:** Server reports use `CLAUDE_USAGE_TZ` when set, otherwise the server time zone (with `Europe/Berlin` as fallback on UTC servers). The Claude popup uses the desktop time zone.
 
-After updating the checkout, run `npm ci` and `npm run build` again, then reload the plugin. Run `npm test` for the parser, pricing, quota, and fallback tests.
+After updating the checkout, run `npm ci` and `npm run build` again, then reload the plugin. Run `npm test` for the parser, quota, and fallback tests.
 
 ## Disclaimer
 

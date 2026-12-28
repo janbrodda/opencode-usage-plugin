@@ -39,7 +39,10 @@ test("each desktop command uses the shared dialog with only its own provider", a
       }[name]
     },
     AddDialog(spec: { render: typeof render }) { render = spec.render },
-    AddCommand(spec: { id: string; run: () => Promise<void> }) { commands.set(spec.id, spec.run) },
+    AddCommand(spec: { id: string; description: string; run: () => Promise<void> }) {
+      assert.ok(spec.description.trim(), `Missing autocomplete description for ${spec.id}`)
+      commands.set(spec.id, spec.run)
+    },
   })
 
   assert.deepEqual([...commands.keys()], ["claude-usage", "chatgpt-usage"])

@@ -263,10 +263,10 @@ module.exports = plugin.defineWindow((ctx) => {
     }
   }
 
-  for (const [id, title] of [
-    ["claude-usage", "Show Claude usage"],
-    ["chatgpt-usage", "Show ChatGPT usage"],
+  for (const [id, title, description] of [
+    ["claude-usage", "Show Claude usage", "Show your official Claude plan limits: session and week, with projection"],
+    ["chatgpt-usage", "Show ChatGPT usage", "Show ChatGPT plan limits and the estimated API cost of this chat"],
   ]) {
-    ctx.AddCommand({ id, title, keywords: "usage quota limit subscription plan", slash: { name: id }, run: () => show(id) })
+    ctx.AddCommand({ id, title, description, keywords: "usage quota limit subscription plan", slash: { name: id }, run: () => show(id) })
   }
 })

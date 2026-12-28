@@ -1,6 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { fetchQuota, parseQuota } from "../src/quota";
+import { chatGptReport, renderReport } from "../src/presentation";
 
 test("Business credit control works without rolling windows", () => {
   const result = parseQuota({ plan_type: "business", rate_limit: null, spend_control: { individual_limit: {
@@ -10,6 +11,16 @@ test("Business credit control works without rolling windows", () => {
   assert.equal(result.windows[0].usedPercent, 66);
   assert.equal(result.windows[0].limit, 8000);
   assert.equal(result.windows[0].resetAt, 1793491200);
+});
+test("Business budget projects through the reset, clamping the previous month to its last day", () => {
+  const now = Date.UTC(2026, 2, 14, 12);
+  const reset = Date.UTC(2026, 2, 31, 12);
+  const result = parseQuota({ spend_control: { individual_limit: {
+    limit: 100, used: 42, reset_at: reset / 1000,
+  } } }, now);
+
+  assert.equal(result.windows[0].durationMs, reset - Date.UTC(2026, 1, 28, 12));
+  assert.match(renderReport(chatGptReport(result, "UTC")), /~93% projected at reset/);
 });
 test("additional credit balance is parsed without retaining private payload fields", () => {
   const result = parseQuota({ credits: { has_credits: true, unlimited: false, balance: "123.45", private: "secret" } });

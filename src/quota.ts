@@ -9,6 +9,19 @@ const number = (value: unknown): number | undefined => {
   return Number.isFinite(parsed) ? parsed : undefined;
 };
 
+function monthlyDuration(resetAt: number | undefined): number | undefined {
+  if (resetAt === undefined || resetAt <= 0) return undefined;
+  const reset = new Date(resetAt * 1000);
+  if (!Number.isFinite(reset.getTime())) return undefined;
+
+  // Infer one calendar month from the provider's reset, in UTC. Clamp
+  // month-end dates rather than letting Date roll into the next month.
+  const start = new Date(reset);
+  start.setUTCDate(0);
+  start.setUTCDate(Math.min(reset.getUTCDate(), start.getUTCDate()));
+  return reset.getTime() - start.getTime();
+}
+
 export function parseQuota(raw: unknown, now = Date.now()): Quota {
   const data = record(raw);
   const windows: QuotaWindow[] = [];
@@ -23,8 +36,10 @@ export function parseQuota(raw: unknown, now = Date.now()): Quota {
   const limit = number(spend.limit);
   const percent = number(spend.used_percent) ?? (used !== undefined && limit && limit > 0 ? used / limit * 100 : undefined);
   if (percent !== undefined && percent >= 0 && percent <= 100 && limit !== undefined && limit > 0) {
+    const resetAt = number(spend.reset_at);
     windows.push({ label: "Business monthly budget", usedPercent: percent, used, limit,
-      unit: typeof spend.unit === "string" ? spend.unit : "credit", resetAt: number(spend.reset_at) ?? null });
+      unit: typeof spend.unit === "string" ? spend.unit : "credit",
+      resetAt: resetAt ?? null, durationMs: monthlyDuration(resetAt) });
   }
   const addWindows = (rawLimit: unknown, prefix: string) => {
     const limits = record(rawLimit);

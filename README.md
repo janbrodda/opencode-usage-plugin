@@ -1,4 +1,4 @@
-# opencode-claude-usage
+# opencode-usage-plugin
 
 A usage plugin for **OpenCode 2.6.7**. Desktop displays Claude and ChatGPT usage in the same popup. The web UI and TUI can use the same commands with text output.
 
@@ -20,8 +20,8 @@ Tokens: 37.3k in/out
 ## Install
 
 ```sh
-git clone https://github.com/janbrodda/opencode-claude-usage
-cd opencode-claude-usage
+git clone https://github.com/janbrodda/opencode-usage-plugin
+cd opencode-usage-plugin
 npm ci
 npm run build
 ```
@@ -30,7 +30,7 @@ Add the checkout directory to `plugins` in your global `opencode.json(c)`:
 
 ```json
 {
-  "plugins": ["/absolute/path/to/opencode-claude-usage"]
+  "plugins": ["/absolute/path/to/opencode-usage-plugin"]
 }
 ```
 
@@ -43,7 +43,7 @@ On the machine running the OpenCode background service, build the plugin and ena
 ```json
 {
   "plugins": [
-    { "package": "/absolute/path/to/opencode-claude-usage", "options": { "enableTextCommand": true } }
+    { "package": "/absolute/path/to/opencode-usage-plugin", "options": { "enableTextCommand": true } }
   ]
 }
 ```

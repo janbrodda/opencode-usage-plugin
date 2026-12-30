@@ -23,7 +23,7 @@ test("each desktop command uses the shared dialog with only its own provider", a
   module.exports({
     GetService(name: string) {
       return {
-        App: { Route: () => ({ server: "local", directory: "/test" }) },
+        App: { Platform: "windows", Route: () => ({ server: "local", directory: "/test" }) },
         Server: { RpcAsync: async (id: string, method: string, input: object) => {
           rpcRequests++
           assert.equal(id, "claude-usage")
@@ -60,6 +60,23 @@ test("each desktop command uses the shared dialog with only its own provider", a
   const claude = JSON.stringify(render!(null, { data: popup }))
   assert.match(claude, /Claude is unavailable/)
   assert.doesNotMatch(claude, /ChatGPT/)
+})
+
+test("the web client leaves usage commands to the server without looking up Process", () => {
+  const module = { exports: null as unknown as (ctx: unknown) => void }
+  runInNewContext(source, {
+    module,
+    require: (id: string) => id === "@opencode/ui" ? {} : { defineWindow: (setup: unknown) => setup },
+  })
+
+  module.exports({
+    GetService(name: string) {
+      assert.equal(name, "App")
+      return { Platform: "web" }
+    },
+    AddDialog: () => assert.fail("Web must not register the desktop popup"),
+    AddCommand: () => assert.fail("Web must not duplicate the server commands"),
+  })
 })
 
 test("the text fallback formats a Claude window with the same usage and projection bars", async () => {

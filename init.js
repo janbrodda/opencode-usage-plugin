@@ -4,11 +4,15 @@ const plugin = require("@opencode/plugin")
 const ui = require("@opencode/ui")
 
 module.exports = plugin.defineWindow((ctx) => {
+  const App = ctx.GetService("App")
+  // The browser has no local process service. Leave command registration to
+  // the server-side text fallback in this client.
+  if (App.Platform === "web") return
+
   const Process = ctx.GetService("Process")
   const Toast = ctx.GetService("Toast")
   const Dialog = ctx.GetService("Dialog")
   const System = ctx.GetService("System")
-  const App = ctx.GetService("App")
   const Server = ctx.GetService("Server")
 
   // ---- Token helper (runs in Node): sums Claude Code's local session logs since given timestamps -------------------
